@@ -19,6 +19,7 @@ echo-relation-seg/
 ├── train_relation.py     相对位置模型训练（LOO 交叉验证 + 不确定度校准）
 ├── predict.py            推理：图像 / 图像目录 / 视频
 ├── realtime.py           实时检测：RTSP / HTTP 流、摄像头、视频回放（丢旧帧保延迟）
+├── prelabel.py           预标注：用现有权重出多边形初稿，导出可导入 CVAT 的包
 ├── evaluate.py           评估：分割 mAP + 关系链 + 引导找回
 ├── common.py             几何、绘制、读写等公共函数
 ├── relation.py           相对位置模型（经验先验 / 岭回归 / MDN）
@@ -701,5 +702,81 @@ python prepare_dataset.py --zip "cvat_export.zip" --images "D:\data\echo_new" --
 :: 2) 把权重和关系模型放进 dataset\ 同级或指定路径，然后评估
 python evaluate.py --weights weights\best.pt --data dataset --split val --relation weights\relation.json
 ```
+
+---
+
+## 11. 辅助标注：先用模型画初稿，人只改点
+
+手画多边形是最贵的环节。`prelabel.py` 用现有权重把大致轮廓画出来，人工在 CVAT 里
+**拖动几个顶点**即可，比从零画快得多；模型"半信半疑"的帧还能单独挑出来重点看。
+
+### 11.1 实测效果
+
+用 `best.pt` 对 8 张有标注的验证图做预标注（imgsz 640）：
+
+| 项目 | 结果 |
+| --- | --- |
+| 实例数与人工标注匹配 | 7/7（另 1 个卵圆孔模型漏检，需人工补） |
+| 框 IoU（预标注 vs 人工标注） | 平均 **0.86**（0.62–0.95） |
+| 每帧多边形顶点数 | 约 130–260 个（掩膜轮廓，编辑时只动关键点） |
+
+也就是说：**位置和大致形状基本对，边界需要微调**。省的是"从空白开始画"的时间，
+不是"审核"的时间。
+
+### 11.2 三种用法
+
+```bat
+:: 1) 一批新图 -> 预标注初稿
+python prelabel.py --weights weights\best.pt --source D:\data\new_frames --out prelabel_new
+
+:: 2) 视频抽帧 + 预标注（每 10 帧取 1 张）
+python prelabel.py --weights weights\best.pt --source case.avi --out prelabel_video --frame-stride 10
+
+:: 3) 硬负样本挖掘：只挑模型"半信半疑"的帧（top 置信度 0.25~0.60）
+python prelabel.py --weights weights\best.pt --source D:\data\mixed --out mining --review-band 0.25,0.6
+
+:: 4) 打包成 CVAT 可导入的 zip
+python prelabel.py ... --zip
+```
+
+`--review-band` 是压制误检的关键用法：模型对**相邻结构**（三尖瓣、瓣环、导管）的
+误检往往落在中低置信区间，把这些帧挑出来人工确认"标为空"或"标成真正的结构"，
+就是最有价值的负样本，比随机抽帧标注有效得多。
+
+### 11.3 产物与 CVAT 导入
+
+```
+out/
+├── data.yaml            # nc / names，可直接当训练集用
+├── train.txt / val.txt  # 图片相对路径
+├── images/train/*.jpg   # 原图（目录复制或视频抽帧）
+├── labels/train/*.txt   # 归一化多边形：class x1 y1 x2 y2 ...
+├── preview/*.jpg        # 叠加预览，先在本地扫一眼
+├── review.csv           # 需重点复核的帧（top_conf < --review-below）
+└── prelabel_report.json # 统计
+```
+
+导入 CVAT：**先把图片建进 CVAT 任务**（Annotations 里判图），然后
+`Upload annotations` → 格式选 **Ultralytics YOLO Segmentation 1.0** → 上传 zip
+（`--zip` 生成，默认只含标签，按文件名匹配）。改完照常导出，再走 `prepare_dataset.py`。
+
+### 11.4 三条注意事项
+
+1. **必须逐帧过一遍**：预标注会继承模型的错误（包括把相邻结构画成二尖瓣），
+   直接拿来训练等于把错误固化成标签。
+2. **保留空帧**（默认 `--keep-empty`）：这些正是压制误检需要的负样本。
+3. 想多给候选就把 `--conf` 调到 0.15：宁可在 CVAT 里删掉多出来的框，也不要漏掉结构。
+
+### 11.5 其它现成工具
+
+| 工具 | 适合什么 | 代价 |
+| --- | --- | --- |
+| **CVAT 自带 AI Tools / SAM** | 在浏览器里点几下自动出掩膜 | 要部署 serverless 函数，配置麻烦 |
+| **X-AnyLabeling** | 桌面端，支持 SAM / HQ-SAM / YOLO 自动标注，格式转换方便 | 每个目标要点一次提示点，结构多时也不快 |
+| **Roboflow** | 云端标注 + 预标注 + 增强，团队协作 | 数据要出院内网，涉合规；付费 |
+| **Ultralytics `auto_annotate`** | 一行命令出 YOLO 标签 | 只出框/掩膜 txt，不带 CVAT 打包和复核清单 |
+
+本项目的 `prelabel.py` 是"贴合现有流程"的版本：产物直接就是你现在用的
+CVAT YOLO-seg 格式，还能按可疑度筛帧，省掉格式转换和人工翻帧。
 
 指标明显低于 §8.2（mask mAP50 0.831）就说明分布不同，需要补数据微调。
