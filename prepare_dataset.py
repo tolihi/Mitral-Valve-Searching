@@ -21,6 +21,7 @@ YOLO-seg 数据集（仅标签的 zip + 原始图像目录 -> images/labels + da
 from __future__ import annotations
 
 import argparse
+import csv
 import random
 import shutil
 import sys
@@ -208,6 +209,28 @@ def _split_by_group(
     return sorted(train), sorted(val), f"group（按检查号分组，共 {len(group_to_stems)} 组）"
 
 
+def load_groups_csv(path: Path) -> dict[str, str]:
+    """读取外部检查分组表：两列 name,group（name 可以是文件名或去扩展名的 stem）。"""
+    if not path.is_file():
+        raise SystemExit(f"找不到分组 CSV：{path}")
+    mapping: dict[str, str] = {}
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        fields = reader.fieldnames or []
+        name_key = next((f for f in fields if f.strip().lower() in ("name", "file", "filename", "stem")), None)
+        group_key = next((f for f in fields if f.strip().lower() in ("group", "exam", "exam_id", "检查号")), None)
+        if name_key is None or group_key is None:
+            raise SystemExit("分组 CSV 需要两列：name,group（或 file,exam）")
+        for row in reader:
+            name = Path(str(row.get(name_key, "")).strip()).stem
+            group = str(row.get(group_key, "")).strip()
+            if name and group:
+                mapping[name] = group
+    if not mapping:
+        raise SystemExit(f"分组 CSV 是空的：{path}")
+    return mapping
+
+
 def split_records(
     stems: list[str],
     val_ratio: float,
@@ -249,6 +272,8 @@ def main() -> None:
     parser.add_argument("--val-ratio", type=float, default=0.2)
     parser.add_argument("--split-mode", choices=["auto", "group", "time", "random"], default="auto",
                         help="auto=有多个检查号时按检查分组，否则按时间块分层")
+    parser.add_argument("--groups-csv", type=Path, default=None,
+                        help="外部检查分组表（name,group），用于文件名不含检查号的情况")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--combined", choices=["drop", "both"], default="drop",
                         help="组合类（'mitral and fossil'）的处理方式")
@@ -330,7 +355,15 @@ def main() -> None:
     n_both_total = sum(1 for v in combos.values() if v == "both")
 
     # -- 划分 -------------------------------------------------------------
-    groups = {stem: exam_key(stem)[0] for stem in kept_stems}
+    if args.groups_csv is not None:
+        external = load_groups_csv(args.groups_csv)
+        missing = [stem for stem in kept_stems if stem not in external]
+        if missing:
+            print(f"[警告] {len(missing)} 张图不在分组 CSV 中，将各自单独成组（首个：{missing[0]}）")
+        groups = {stem: external.get(stem, f"solo_{stem}") for stem in kept_stems}
+        print(f"      分组来自 {args.groups_csv}：{len(set(groups.values()))} 组")
+    else:
+        groups = {stem: exam_key(stem)[0] for stem in kept_stems}
     train_stems, val_stems, split_note = split_records(
         kept_stems, args.val_ratio, args.split_mode, args.seed, groups, combos
     )
