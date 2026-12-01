@@ -420,6 +420,7 @@ def _config_payload(cfg: InferenceConfig) -> dict:
         "guide_max_angle": cfg.guide_max_angle,
         "guide_upscale": cfg.guide_upscale,
         "min_area_px": cfg.min_area_px,
+        "pick_reflection": cfg.pick_reflection,
     }
 
 
@@ -441,6 +442,8 @@ def _frame_line(frame: FrameResult, seq: int, processing_ms: float, latency_ms: 
         f"mitral={len(frame.by_class(0))}",
         f"fossa={len(frame.by_class(1))}",
     ]
+    if frame.reflection_candidates:
+        parts.append(f"reflection={len(frame.reflection_candidates)}")
     guided = sum(1 for link in frame.links if link.guided)
     if guided:
         parts.append(f"guided={guided}")
@@ -479,6 +482,7 @@ def run_realtime(args: argparse.Namespace) -> int:
         guide_max_angle=args.guide_max_angle,
         guide_upscale=args.guide_upscale,
         min_area_px=args.min_area,
+        pick_reflection=args.pick_reflection,
     )
     segmenter = EchoSegmenter(weights, imgsz=args.imgsz, device=args.device)
     # 先跑一次空图像预热：首次前向要初始化 torch 线程池/后端，不预热的话首帧延迟会非常难看
@@ -718,6 +722,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--guide-max-angle", type=float, default=45.0)
     parser.add_argument("--guide-upscale", type=float, default=2.0)
     parser.add_argument("--min-area", type=float, default=150.0)
+    parser.add_argument("--pick-reflection", dest="pick_reflection", action="store_true", default=True,
+                        help="一帧多个二尖瓣时用卵圆孔先验挑真瓣，其余标为反射候选")
+    parser.add_argument("--no-pick-reflection", dest="pick_reflection", action="store_false")
 
     parser.add_argument("--show", dest="show", action="store_true", default=True,
                         help="弹出预览窗口（按 q / ESC 退出）")

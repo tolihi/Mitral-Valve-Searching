@@ -449,6 +449,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default=None)
     parser.add_argument("--guided", dest="guided", action="store_true", default=True)
     parser.add_argument("--no-guided", dest="guided", action="store_false")
+    parser.add_argument("--pick-reflection", dest="pick_reflection", action="store_true", default=True,
+                        help="一帧多个二尖瓣时先合并重复框、再用卵圆孔先验挑真瓣")
+    parser.add_argument("--no-pick-reflection", dest="pick_reflection", action="store_false")
     parser.add_argument("--guide-conf", type=float, default=0.25,
                         help="二次检测的置信度阈值（不要低于 --conf，否则容易引入误检）")
     parser.add_argument("--no-val", action="store_true", help="跳过 ultralytics val（只评估关系链）")
@@ -501,6 +504,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = InferenceConfig(
         conf=args.conf, iou=args.iou, imgsz=args.imgsz,
         guided=args.guided, guide_conf=args.guide_conf,
+        pick_reflection=args.pick_reflection,
     )
     segmenter = EchoSegmenter(weights, imgsz=args.imgsz, device=args.device)
     chain = evaluate_relation_chain(segmenter, predictor, cfg, frames)

@@ -1,6 +1,12 @@
 """inference.py —— 单帧推理：YOLO 分割 -> 结构 -> 关系预测 -> 引导式二次检测。
 
 predict.py / evaluate.py 共用这一层，保证"离线评估"和"实际使用"走同一条代码路径。
+
+液面反射处理：实验时液面反射会在同一帧里产生多个"二尖瓣"结构（用户确认两者都是二尖瓣）。
+对连线/引导来说多候选会互相干扰，所以 `analyze_frame` 里做两步收敛：
+    1. 同类相邻框合并（重叠或中心距过近 -> 大概率是同一个结构的多余框）；
+    2. 仍剩多个候选且有卵圆孔时，用"卵圆孔 -> 二尖瓣"的位置先验挑出最合理的一个。
+被收敛掉的候选不会丢：放在 `FrameResult.reflection_candidates`，照常写进 JSON。
 """
 from __future__ import annotations
 
@@ -15,6 +21,7 @@ import numpy as np
 from common import (
     CLASS_NAMES,
     Structure,
+    box_iou,
     canonical_class,
     clip_box,
     point_in_box,
@@ -32,6 +39,7 @@ class Detection:
     conf: float
     structure: Structure
     source: str = "model"          # "model" | "guided"
+    suppressed: bool = False       # 被收敛的重复框/反射候选（不进 detections）
 
     @property
     def name(self) -> str:
@@ -40,6 +48,8 @@ class Detection:
     def to_json(self) -> dict:
         payload = self.structure.to_json()
         payload.update({"source": self.source, "conf": round(float(self.conf), 4)})
+        if self.suppressed:
+            payload["suppressed"] = "duplicate_or_reflection"
         return payload
 
 
@@ -57,6 +67,13 @@ class InferenceConfig:
     guide_upscale: float = 2.0
     min_area_px: float = 150.0
     max_links: int = 3
+
+    # 液面反射 / 重复框收敛
+    pick_reflection: bool = True
+    merge_iou: float = 0.35                  # 同类框 IoU >= 该值 -> 合并
+    merge_distance_ratio: float = 0.6        # 中心距 < 该比例 x 平均边长 -> 合并
+    reflection_max_mahalanobis: float = 3.0  # 最合理候选都超过该值则不删（先验不可信）
+    reflection_margin: float = 0.15          # 与最优候选马氏距离差小于该值也保留
 
 
 @dataclass
@@ -101,6 +118,8 @@ class FrameResult:
     links: list[RelationLink] = field(default_factory=list)
     missing: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # 被收敛的重复框/液面反射候选：不参与连线与统计，但保留在 JSON 里便于复核
+    reflection_candidates: list[Detection] = field(default_factory=list)
 
     def by_class(self, cls: int) -> list[Detection]:
         return [d for d in self.detections if d.cls == cls]
@@ -113,6 +132,7 @@ class FrameResult:
             "relations": [link.to_json() for link in self.links],
             "missing_classes": [CLASS_NAMES[c] for c in self.missing],
             "warnings": self.warnings,
+            "reflection_candidates": [d.to_json() for d in self.reflection_candidates],
         }
 
 
@@ -277,6 +297,102 @@ class EchoSegmenter:
 
 
 # ---------------------------------------------------------------------------
+# 液面反射 / 重复框收敛
+# ---------------------------------------------------------------------------
+def _demote(result: FrameResult, dropped: Sequence[Detection]) -> None:
+    """把要收敛的检测从 detections 移到 reflection_candidates。"""
+    if not dropped:
+        return
+    dropped_ids = {id(d) for d in dropped}
+    result.detections = [d for d in result.detections if id(d) not in dropped_ids]
+    for detection in dropped:
+        detection.suppressed = True
+        result.reflection_candidates.append(detection)
+
+
+def _merge_duplicate_detections(result: FrameResult, cfg: InferenceConfig) -> None:
+    """同类相邻框合并。
+
+    液面反射常表现为同一个瓣膜附近冒出一串重叠框。判定为"同一个结构的多余框"：
+    同类、IoU >= `merge_iou`，或中心距 < `merge_distance_ratio` × 两框平均边长。
+    保留置信度最高的一个，其余降级为候选。
+    """
+    for cls in (0, 1):
+        detections = sorted(result.by_class(cls), key=lambda d: d.conf, reverse=True)
+        if len(detections) < 2:
+            continue
+        kept: list[Detection] = []
+        dropped: list[Detection] = []
+        for detection in detections:
+            box = detection.structure.box_px
+            side = math.sqrt(max(1.0, (box[2] - box[0]) * (box[3] - box[1])))
+            center = detection.structure.center_px
+            duplicate = False
+            for other in kept:
+                obox = other.structure.box_px
+                oside = math.sqrt(max(1.0, (obox[2] - obox[0]) * (obox[3] - obox[1])))
+                other_center = other.structure.center_px
+                distance = math.hypot(center[0] - other_center[0], center[1] - other_center[1])
+                if box_iou(box, obox) >= cfg.merge_iou:
+                    duplicate = True
+                    break
+                if distance < cfg.merge_distance_ratio * (side + oside) / 2.0:
+                    duplicate = True
+                    break
+            if duplicate:
+                dropped.append(detection)
+            else:
+                kept.append(detection)
+        _demote(result, dropped)
+        if dropped:
+            result.warnings.append(f"merged {len(dropped)} duplicate {CLASS_NAMES[cls]} box(es)")
+
+
+def _suppress_reflection_candidates(
+    result: FrameResult,
+    predictor: RelationPredictor | None,
+    cfg: InferenceConfig,
+) -> None:
+    """用位置先验在剩余候选里挑最合理的二尖瓣。
+
+    前提：合并重复框后仍有 >=2 个二尖瓣、存在卵圆孔、关系模型可用。
+    以面积最大的卵圆孔为锚，算每个候选的马氏距离；取最小者为真瓣，
+    与它相差 < `reflection_margin` 的候选也保留（两个都同样符合先验时不删）。
+    最合理候选本身就 > `reflection_max_mahalanobis` 时说明先验与画面不符，全部保留。
+    """
+    if predictor is None:
+        return
+    mitrals = result.by_class(0)
+    fossas = result.by_class(1)
+    if len(mitrals) < 2 or not fossas:
+        return
+
+    anchor = max(fossas, key=lambda d: d.structure.area_px)
+    scored: list[tuple[float, Detection]] = []
+    for mitral in mitrals:
+        consistency = predictor.consistency(anchor.structure, mitral.structure)
+        if consistency is None:
+            return
+        scored.append((float(consistency["mahalanobis"]), mitral))
+    scored.sort(key=lambda item: item[0])
+
+    best_distance = scored[0][0]
+    if best_distance > cfg.reflection_max_mahalanobis:
+        return
+
+    # 保守策略：只有候选"明显不合理"（马氏距离超过 max(阈值, 最优+margin)）才降级。
+    # 液面反射往往紧贴真瓣、先验同样合理，此时宁可不删——否则会误删标注对应的那一个。
+    threshold = max(cfg.reflection_max_mahalanobis, best_distance + cfg.reflection_margin)
+    dropped = [detection for distance, detection in scored if distance > threshold]
+    _demote(result, dropped)
+    if dropped:
+        result.warnings.append(
+            f"reflection: dropped {len(dropped)} implausible mitral candidate(s), "
+            f"kept mahalanobis={best_distance:.2f}"
+        )
+
+
+# ---------------------------------------------------------------------------
 # 单帧完整分析
 # ---------------------------------------------------------------------------
 def _nearest(anchor: Detection, candidates: Sequence[Detection]) -> Detection:
@@ -300,6 +416,15 @@ def analyze_frame(
     if not result.detections:
         result.missing = [0, 1]
         result.warnings.append("no detection")
+        return result
+
+    # 液面反射：先合并重复框、再用位置先验挑真瓣，避免一帧多个二尖瓣把连线搞乱
+    if cfg.pick_reflection:
+        _merge_duplicate_detections(result, cfg)
+        _suppress_reflection_candidates(result, predictor, cfg)
+    if not result.detections:
+        result.missing = [0, 1]
+        result.warnings.append("no detection after reflection filtering")
         return result
 
     for anchor_cls, target_cls in DIRECTIONS:

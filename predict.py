@@ -115,6 +115,8 @@ def _frame_brief(frame: FrameResult, source: str = "") -> str:
     plausible = sum(1 for link in frame.links if link.consistency and link.consistency["plausible"])
     implausible = sum(1 for link in frame.links if link.consistency and not link.consistency["plausible"])
     parts = [f"mitral={mitral}", f"fossa={fossa}"]
+    if frame.reflection_candidates:
+        parts.append(f"reflection={len(frame.reflection_candidates)}")
     if guided:
         parts.append(f"guided={guided}")
     if implausible:
@@ -131,6 +133,7 @@ def _config_payload(cfg: InferenceConfig) -> dict:
         "guided": cfg.guided, "guide_conf": cfg.guide_conf,
         "guide_max_angle": cfg.guide_max_angle, "guide_upscale": cfg.guide_upscale,
         "min_area_px": cfg.min_area_px,
+        "pick_reflection": cfg.pick_reflection,
     }
 
 
@@ -144,6 +147,8 @@ def _summarize(records: list[dict]) -> dict:
     )
     missing_mitral = sum(1 for r in records if "mitral_valve" in r["missing_classes"])
     missing_fossa = sum(1 for r in records if "fossa_ovalis" in r["missing_classes"])
+    reflections = sum(len(r.get("reflection_candidates") or []) for r in records)
+    frames_reflection = sum(1 for r in records if r.get("reflection_candidates"))
     return {
         "frames": len(records),
         "frames_with_both": both,
@@ -151,6 +156,8 @@ def _summarize(records: list[dict]) -> dict:
         "implausible_pairs": implausible,
         "frames_missing_mitral": missing_mitral,
         "frames_missing_fossa": missing_fossa,
+        "frames_with_reflection_candidates": frames_reflection,
+        "reflection_candidates": reflections,
     }
 
 
@@ -417,6 +424,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="二次检测结果相对预测方向允许的最大偏差（度）")
     parser.add_argument("--guide-upscale", type=float, default=2.0, help="二次检测的最大放大倍数")
     parser.add_argument("--min-area", type=float, default=150.0, help="小于该像素面积的检测被丢弃")
+    parser.add_argument("--pick-reflection", dest="pick_reflection", action="store_true", default=True,
+                        help="一帧多个二尖瓣时，用卵圆孔位置先验挑出真瓣，其余标为反射候选")
+    parser.add_argument("--no-pick-reflection", dest="pick_reflection", action="store_false",
+                        help="关闭反射筛选，保留全部二尖瓣检测")
     parser.add_argument("--no-relation", dest="relation_disabled", action="store_true",
                         help="完全不加载关系模型（只做分割）")
     parser.add_argument("--save-images", dest="save_images", action="store_true", default=True)
@@ -482,6 +493,7 @@ def main(argv: list[str] | None = None) -> int:
         guide_max_angle=args.guide_max_angle,
         guide_upscale=args.guide_upscale,
         min_area_px=args.min_area,
+        pick_reflection=args.pick_reflection,
     )
     segmenter = EchoSegmenter(weights, imgsz=args.imgsz, device=args.device)
 

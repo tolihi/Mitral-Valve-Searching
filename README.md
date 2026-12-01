@@ -640,6 +640,16 @@ RTSP 换 UDP 传输（`set OPENCV_FFMPEG_CAPTURE_OPTIONS=rtsp_transport;udp`，�
 
 ### 10.2 新电脑上的完整命令
 
+> **用 U 盘整目录拷贝也可以**（连 `dataset_tee`、`runs\` 一起搬），但换机器后
+> `data.yaml` 里的 `path:` 仍是旧机器的绝对路径，必须修一下：
+>
+> ```bat
+> python rebase_paths.py --root "E:\your\echo-relation-seg" --dry-run   :: 先看
+> python rebase_paths.py --root "E:\your\echo-relation-seg"             :: 再改
+> ```
+>
+> 不要拷 `.venv\`（里面是旧机器的解释器路径），到新机器重新建环境。
+
 ```bat
 :: 1) 拿代码（公开仓库，不需要账号）
 git clone https://github.com/tolihi/Mitral-Valve-Searching.git
@@ -919,3 +929,43 @@ python prepare_dataset.py --zip "annotations.zip" --images "D:\data\frames" ^
 
 > `groups.csv` 的 `group` 列可以是任意字符串（`S001`、`斑块1`、`PT_2019` 都行），
 > 只要同一组的帧写同一个值。
+
+---
+
+## 15. 液面反射：一帧出现多个二尖瓣怎么办
+
+实验时液面反射会在同一帧里映出二尖瓣的镜像，标注上它们**都是二尖瓣**。对"检测有多少个瓣膜"
+没问题，但对**方向引导**是干扰：连着反射给方向会指错。默认行为是两步收敛，两步都可关。
+
+### 15.1 两步收敛
+
+| 步骤 | 判定 | 作用 |
+| --- | --- | --- |
+| 1. 合并重复框 | 同类框 `IoU >= 0.35`，或中心距 `< 0.6 × 平均边长` | 反射常表现为真瓣旁边一串重叠框，合并保留置信度最高的 |
+| 2. 先验剔除 | 有卵圆孔时，算每个候选的马氏距离；只剔除 `> max(3.0, 最优+1.0)` 的 | 只删"明显不合理"的候选，不动合理候选 |
+
+被收敛的候选**不会丢**：写进 JSON 的 `reflection_candidates`，预览图上画成灰色虚线框
+（标注 `reflection? 0.xx`），不参与连线、不参与统计。
+
+```bat
+:: 默认开启；想保留全部二尖瓣检测（比如为了和标注口径一致地评估）
+python predict.py --weights best.pt --source frames --imgsz 640 --no-pick-reflection
+python evaluate.py --weights best.pt --data dataset_tee --split val --no-pick-reflection
+```
+
+### 15.2 实测取舍（TEE val 420 帧，imgsz 640）
+
+| 配置 | 二尖瓣召回 | 连线正确率 | 配对误报率 |
+| --- | --- | --- | --- |
+| 关闭（保留全部） | **70.9%** | **70.0%** | 10.0% |
+| 开启（默认，收敛后） | 68.6% | 66.7% | 11.1% |
+
+**召回掉 2.3 个点**，原因很直接：验证集标注把反射也算作二尖瓣，合并掉一个就少一个实例。
+所以：
+
+- **做引导/导航**用默认（开）：一帧只留一个干净的二尖瓣目标，箭头不会分裂。
+- **做分割/检测评估**想和标注口径一致，就加 `--no-pick-reflection`。
+
+> 注意：马氏距离**区分不了紧贴真瓣的反射**（实测三个候选距离只差 0.2~0.4）。
+> 所以真正起作用的是第 1 步的几何合并，第 2 步只是兜底。想彻底解决，应从标注上把
+> 反射单独标成一类（如 `mitral_reflection`），让模型学上下文区分。

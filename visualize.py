@@ -110,6 +110,19 @@ def render_result(
     canvas = image.copy()
     scale = _font_scale(canvas.shape[0])
 
+    # 液面反射候选：灰色虚线，提示"这里还有一个类似二尖瓣的结构"，但不参与连线
+    for candidate in getattr(frame, "reflection_candidates", []):
+        structure = candidate.structure
+        gray = (150, 150, 150)
+        draw_box(canvas, structure.box_px, gray, thickness=1, dashed=True)
+        draw_text(
+            canvas,
+            f"reflection? {candidate.conf:.2f}",
+            (structure.box_px[0] + 2, structure.box_px[3] + 12),
+            color=gray,
+            scale=scale * 0.85,
+        )
+
     for detection in frame.detections:
         _draw_detection(canvas, detection, scale, show_masks)
     for link in frame.links:
