@@ -32,3 +32,10 @@ env/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ---- echo_sam additions ----
+out*/ 
+out_*/ 
+cvat/ 
+*.avi 
+*.mp4 
