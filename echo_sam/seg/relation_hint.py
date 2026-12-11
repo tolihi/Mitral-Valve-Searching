@@ -85,6 +85,10 @@ def hint(dets: list[dict], w: int, h: int, offsets: dict) -> dict | None:
     conf = float(src.get("conf", 0.5))
     sd = offsets.get("mv_to_fo_sd") or (0.07, 0.05)
     d = compass(dx, dy)
+    dist = math.hypot(dx, dy)
+    # angular spread of the prior -> half angle of the search cone (1.5 sigma, clamped)
+    spread = math.degrees(math.atan2(sd[1] * h, max(abs(dx), 1e-3)))
+    half = max(12.0, min(45.0, 1.5 * spread))
     return {
         "from": NAMES[src["cls"]],
         "to": NAMES[dst],
@@ -92,11 +96,12 @@ def hint(dets: list[dict], w: int, h: int, offsets: dict) -> dict | None:
         "dx_px": round(dx, 1),
         "dy_px": round(dy, 1),
         "angle_deg": round(math.degrees(math.atan2(dy, dx)), 1),
+        "half_angle_deg": round(half, 1),
         "direction": d,
         "direction_en": DIR_EN.get(d, d),
         "distance_range_px": [round(math.hypot(dx - sd[0] * w, dy - sd[1] * h), 1),
                               round(math.hypot(dx + sd[0] * w, dy + sd[1] * h), 1)],
-        "distance_px": round(math.hypot(dx, dy), 1),
+        "distance_px": round(dist, 1),
         "expected_center": [round(float(src["cx"]) + dx, 1), round(float(src["cy"]) + dy, 1)],
         "confidence": round(conf, 3),
         "convention": "image frame: x right, y down, 0deg = right",
@@ -104,20 +109,41 @@ def hint(dets: list[dict], w: int, h: int, offsets: dict) -> dict | None:
 
 
 def draw_hint(img, h: dict) -> None:
-    """Arrow from the anchor to the expected location, plus a dashed circle."""
+    """Search cone at the anchor + arrow along the most probable direction.
+
+    Matches the visual language of the earlier project (common.draw_cone): a translucent wedge whose
+    apex sits on the structure that IS visible, opening along the mean offset, with an arrow marking
+    the single most likely direction. The wedge half-angle comes from the measured spread of the
+    offset, so it is as narrow as the data allows.
+    """
     import cv2
     import numpy as np
 
-    ax, ay = (int(v) for v in h["anchor_center"])
-    ex, ey = (int(v) for v in h["expected_center"])
+    ax, ay = (float(v) for v in h["anchor_center"])
+    ex, ey = (float(v) for v in h["expected_center"])
+    ang = float(h["angle_deg"])
+    half = float(h.get("half_angle_deg", 25.0))
+    radius = float(h["distance_px"])
     col = (0, 215, 255)
-    cv2.arrowedLine(img, (ax, ay), (ex, ey), col, 2, cv2.LINE_AA, tipLength=0.18)
-    r = max(10, int(0.035 * max(img.shape[:2])))
-    for a in range(0, 360, 30):          # dashed circle
-        cv2.ellipse(img, (ex, ey), (r, r), 0, a, a + 18, col, 2, cv2.LINE_AA)
-    txt = f"{h['to']}? {h.get('direction_en', '')} {h['distance_px']:.0f}px"
-    cv2.putText(img, txt, (ex - 40, ey - r - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
-    cv2.putText(img, txt, (ex - 40, ey - r - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+
+    # translucent search cone
+    radius = min(max(radius, 20.0), float(np.hypot(*img.shape[:2])))
+    angs = np.linspace(math.radians(ang - half), math.radians(ang + half), 40)
+    pts = [(ax, ay)] + [(ax + radius * math.cos(a), ay + radius * math.sin(a)) for a in angs]
+    poly = np.round(np.asarray(pts, np.float32)).astype(np.int32)
+    overlay = img.copy()
+    cv2.fillPoly(overlay, [poly], col)
+    cv2.addWeighted(overlay, 0.16, img, 0.84, 0.0, dst=img)
+    cv2.polylines(img, [poly], True, col, 1, cv2.LINE_AA)
+
+    # arrow: most probable direction, to the expected centre
+    cv2.arrowedLine(img, (int(ax), int(ay)), (int(ex), int(ey)), col, 2, cv2.LINE_AA, tipLength=0.22)
+
+    txt = f"{h['to']}? {h.get('direction_en', '')} {h['distance_px']:.0f}px (+-{half:.0f}deg)"
+    tx = int(min(max(ex - 60, 4), img.shape[1] - 200))
+    ty = int(max(ey - 12, 14))
+    cv2.putText(img, txt, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(img, txt, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
 
 
 def suppress_duplicates(dets: list[dict], iou_thr: float = 0.55, contain_thr: float = 0.80) -> list[dict]:
