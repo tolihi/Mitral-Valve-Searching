@@ -32,11 +32,17 @@ import cv2
 import numpy as np
 
 ROOT = Path(r"D:\APP\CLAW\echo-sam")
-CLASS_NAMES = ["mitral_valve", "fossa_ovalis"]
+# order matters: it becomes the YOLO class index order
+CLASS_NAMES = ["mitral valve", "fossa ovalis", "tricuspid valve"]
 
 
 def map_class(name: str) -> int | None:
+    """Label name -> class id (1-based). Reflections count as mitral valve (they are the same structure)."""
     n = re.sub(r"[^a-z]", "", (name or "").lower())
+    if "reflection" in n or "mirror" in n:
+        return 1
+    if "tricuspid" in n:
+        return 3
     if "mitral" in n or n in ("mv", "mitralvalve"):
         return 1
     if "fossa" in n or n in ("fo", "fossaovalis", "ovalisfossa"):
@@ -323,9 +329,9 @@ def main() -> int:
         (out / "labels" / split / f"{it['stem']}.txt").write_text(
             "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
+    names_block = "".join(f"  {i}: {n}\n" for i, n in enumerate(CLASS_NAMES))
     (out / "data.yaml").write_text(
-        f"path: {out.resolve()}\ntrain: images/train\nval: images/val\n"
-        f"names:\n  0: {CLASS_NAMES[0]}\n  1: {CLASS_NAMES[1]}\n", encoding="utf-8")
+        f"path: {out.resolve()}\ntrain: images/train\nval: images/val\nnames:\n{names_block}", encoding="utf-8")
     print(f"帧 {len(items)}（train {len(items)-sum(1 for i in items if i['group'] in val_groups)} / "
           f"val {sum(1 for i in items if i['group'] in val_groups)}）| 负样本 {n_neg} | 实例 {dict(per_class)}")
     print(f"-> {out}")
