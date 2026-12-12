@@ -56,6 +56,8 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--chunk", type=int, default=4000, help="images per xml file")
     ap.add_argument("--min-conf", type=float, default=0.0, help="skip frames whose best score is below this")
+    ap.add_argument("--single", action="store_true",
+                    help="one xml for everything (use when all images sit in a single folder)")
     args = ap.parse_args()
 
     run = Path(args.run)
@@ -71,7 +73,7 @@ def main() -> int:
 
     by_subset: dict[str, list] = defaultdict(list)
     for r in recs:
-        subset = "real" if "/real/" in r["key"] else "sim"
+        subset = "all" if args.single else ("real" if "/real/" in r["key"] else "sim")
         best = max((d["conf"] for d in r["dets"]), default=0.0)
         if best < args.min_conf:
             continue
