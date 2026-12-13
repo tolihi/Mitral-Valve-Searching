@@ -21,13 +21,39 @@ from xml.sax.saxutils import escape
 import cv2
 import numpy as np
 
+from fanfilter import fan_mask, keep_component
+
 NAMES = {1: "mitral valve", 2: "fossa ovalis", 3: "mitral reflection", 4: "tricuspid valve"}
 # the trained model has 3 classes; reflections were merged into mitral valve
 OUT_NAME = {1: "mitral valve", 2: "fossa ovalis", 3: "mitral valve", 4: "tricuspid valve"}
 
 
-def polygon_lines(mask: np.ndarray, min_frac: float = 4e-4):
-    """[(class_name, [(x,y), ...])] from a label map."""
+IMG_DIRS = [Path(r"D:\APP\CLAW\echo-sam\data\SR-TEE\TEE\real_cases_data_frames"),
+            Path(r"D:\APP\CLAW\echo-sam\data\SR-TEE\TEE\simulated_data_frames")]
+
+
+def resolve_image(name: str) -> Path | None:
+    for d in IMG_DIRS:
+        p = d / name
+        if p.exists():
+            return p
+    return None
+
+
+def frame_context(name: str):
+    """(gray, fan) for a frame, or (None, None) if it cannot be loaded."""
+    p = resolve_image(name)
+    if p is None:
+        return None, None
+    img = cv2.imdecode(np.fromfile(str(p), np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        return None, None
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return gray, fan_mask(gray)
+
+
+def polygon_lines(mask: np.ndarray, min_frac: float = 4e-4, gray=None, fan=None, stats_drop=None):
+    """[(class_name, [(x,y), ...])] from a label map, optionally dropping implausible components."""
     out = []
     for val in np.unique(mask):
         if val == 0:
@@ -40,6 +66,11 @@ def polygon_lines(mask: np.ndarray, min_frac: float = 4e-4):
             if stats[i, cv2.CC_STAT_AREA] / mask.size < min_frac:
                 continue
             comp = (lab == i).astype(np.uint8)
+            if gray is not None and fan is not None:
+                if not keep_component(comp.astype(bool), gray, fan):
+                    if stats_drop is not None:
+                        stats_drop["rejected"] = stats_drop.get("rejected", 0) + 1
+                    continue
             cnts, _ = cv2.findContours(comp, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not cnts:
                 continue
@@ -56,6 +87,7 @@ def main() -> int:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--chunk", type=int, default=4000, help="images per xml file")
     ap.add_argument("--min-conf", type=float, default=0.0, help="skip frames whose best score is below this")
+    ap.add_argument("--no-fan-filter", action="store_true", help="keep polygons even outside the fan / on black")
     ap.add_argument("--single", action="store_true",
                     help="one xml for everything (use when all images sit in a single folder)")
     args = ap.parse_args()
@@ -70,6 +102,8 @@ def main() -> int:
             if line.strip():
                 recs.append(json.loads(line))
     print("records:", len(recs))
+    args.fan_filter = not args.no_fan_filter
+    drop_stats = {}
 
     by_subset: dict[str, list] = defaultdict(list)
     for r in recs:
@@ -103,8 +137,9 @@ def main() -> int:
                 if mask is None:
                     continue
                 h, w = mask.shape[:2]
+                gray, fan = frame_context(img_name) if args.fan_filter else (None, None)
                 lines.append(f'    <image id="{idx}" name="{escape(img_name)}" width="{w}" height="{h}">')
-                for name, poly in polygon_lines(mask):
+                for name, poly in polygon_lines(mask, gray=gray, fan=fan, stats_drop=drop_stats):
                     pts = ";".join(f"{int(x)},{int(y)}" for x, y in poly)
                     lines.append(f'      <polygon label="{escape(name)}" points="{pts}" occluded="0"/>')
                     shapes += 1
@@ -116,6 +151,7 @@ def main() -> int:
             total_files += 1
             print(f"{p.name}: {len(chunk)} images, {shapes} polygons, {p.stat().st_size / 1048576:.1f} MB")
 
+    print("rejected components (black/outside fan):", drop_stats.get("rejected", 0))
     print(f"done: {total_files} xml files -> {out}")
     return 0
 
