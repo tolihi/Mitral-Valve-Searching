@@ -40,7 +40,7 @@ def rasterize(label_path: Path, w: int, h: int, size: int):
 
 
 class SegDataset(Dataset):
-    def __init__(self, root: Path, split: str, size: int, frames=None):
+    def __init__(self, root: Path, split: str, size: int, frames=None, mask_cache: Path | None = None):
         self.root = root
         self.split = split
         self.size = size
@@ -49,6 +49,7 @@ class SegDataset(Dataset):
             imgs = [p for p in imgs if p.name in frames]
         self.imgs = imgs
         self.labels = root / "labels" / split
+        self.mask_cache = mask_cache / split if mask_cache is not None else None
 
     def __len__(self):
         return len(self.imgs)
@@ -60,7 +61,11 @@ class SegDataset(Dataset):
         h, w = img.shape[:2]
         img = cv2.resize(img, (self.size, self.size), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
         img = (img - np.array([0.485, 0.456, 0.406], np.float32)) / np.array([0.229, 0.224, 0.225], np.float32)
-        mask = rasterize(self.labels / f"{p.stem}.txt", w, h, self.size)
+        if self.mask_cache is not None and (self.mask_cache / f"{p.stem}.png").exists():
+            mask = cv2.imread(str(self.mask_cache / f"{p.stem}.png"), cv2.IMREAD_UNCHANGED)
+            mask = cv2.resize(mask, (self.size, self.size), interpolation=cv2.INTER_NEAREST)
+        else:
+            mask = rasterize(self.labels / f"{p.stem}.txt", w, h, self.size)
         return torch.from_numpy(img.transpose(2, 0, 1)), torch.from_numpy(mask.astype(np.int64))
 
 
@@ -117,6 +122,7 @@ def main() -> int:
     ap.add_argument("--encoder-weights", default="imagenet")
     ap.add_argument("--val-sim-only", action="store_true", help="validate only on the sim subset (names from sim_val_sequences.json)")
     ap.add_argument("--max-train", type=int, default=0)
+    ap.add_argument("--mask-cache", default="", help="directory of precomputed PNG masks (<dir>/<split>/<stem>.png)")
     args = ap.parse_args()
 
     import segmentation_models_pytorch as smp  # noqa: E402
@@ -137,10 +143,11 @@ def main() -> int:
         val_imgs = [p for p in val_imgs if p.stem.rsplit("_", 1)[0] in sim_val_seqs]
     val_frames = {p.name for p in val_imgs}
 
-    train_ds = SegDataset(root, "train", args.imgsz)
+    cache = Path(args.mask_cache) if args.mask_cache else None
+    train_ds = SegDataset(root, "train", args.imgsz, mask_cache=cache)
     if args.max_train:
         train_ds.imgs = train_ds.imgs[: args.max_train]
-    val_ds = SegDataset(root, "val", args.imgsz, frames=val_frames)
+    val_ds = SegDataset(root, "val", args.imgsz, frames=val_frames, mask_cache=cache)
     print(f"train {len(train_ds)} | val {len(val_ds)}")
 
     train_loader = DataLoader(train_ds, batch_size=args.batch, shuffle=True, num_workers=args.workers,
@@ -159,6 +166,7 @@ def main() -> int:
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.epochs, eta_min=1e-5)
     ce = nn.CrossEntropyLoss()
+    scaler = torch.amp.GradScaler('cuda', enabled=(device.type == 'cuda'))
 
     best = -1.0
     t0 = time.time()
@@ -170,10 +178,12 @@ def main() -> int:
         for imgs, masks in train_loader:
             imgs, masks = imgs.to(device), masks.to(device)
             opt.zero_grad(set_to_none=True)
-            logits = model(imgs)
-            loss = ce(logits, masks) + dice_loss(logits, masks)
-            loss.backward()
-            opt.step()
+            with torch.amp.autocast('cuda', enabled=(device.type == 'cuda')):
+                logits = model(imgs)
+                loss = ce(logits, masks) + dice_loss(logits, masks)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            scaler.update()
             running += float(loss.item())
             nb += 1
         sched.step()
