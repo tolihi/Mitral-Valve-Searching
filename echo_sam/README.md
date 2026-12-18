@@ -162,43 +162,54 @@ set PY=D:\APP\pycharm\project\.venv\Scripts\python.exe
 
 每帧 3~5 秒，30 帧约 2~3 分钟。
 
-## 目录结构（整理后）
+## 目录结构（2026-12-18 精简后，共约 4.3 GB）
 
 ```
 echo-sam\
-├── data\              原始数据：EchoNet-TEEView（520 段）、SR-TEE（20,677 帧）        1.3 GB
-├── dataset_v4\        当前训练集：2,102 帧（1,348 标注 + 754 空帧），3 类               144 MB
-├── out_v4_full\       全量推理产物：masks / overlays / records / hints.csv             954 MB
-├── prelabel_srtee\    给 CVAT 的自动标注包（cvat_full\*.xml、labels、review.csv、拼图）   17 MB
-├── runs\              训练权重：ann4_v1 / v2_layout / v3_n / v3_s / v4_n              111 MB
-├── weights\           SAM 2.1-b（150 MB）+ SAM 3.1（3.3 GB）                          3.5 GB
-├── seg\               推理/训练/标注工具脚本
-├── tools\             数据集构建、CVAT 转换、统计、导出
-├── docs\report.md     全部实验记录（含 SAM2/SAM3 评测、v2–v4 指标）
-├── index\             帧索引 csv（可由 tools/build_index.py 重建）
-├── _archive\          已归档的一次性产物                                            963 MB
-├── 启动标注工具.cmd    本地网页标注（http://127.0.0.1:8123）
-└── 训练与全量推理.cmd  一键：建数据集 → 微调 → 全量推理
+├── data\              原始数据：SR-TEE（zip 原件 + 解压的 real/sim 帧）、EchoNet-TEEView   2.5 GB
+├── dataset_v10\       唯一保留的数据集：train 19,174（真实 4,917 + 仿真 14,257）
+│                      val 3,605（真实 1,669 + 仿真 1,936），3 类，附 masks512 缓存      1.1 GB
+├── runs\              当前权重与评测：v10_n（最优 YOLO）、unet_v10（最优 U-Net）、
+│                      expA/expB/expC_unet512_v10、route_eval 对比结果                  358 MB
+├── weights\           基础权重：yolo11n-seg、yolo11s-seg、sam2.1_b                      180 MB
+├── prelabel_sim_v9\   最新 CVAT 标注（前 11000 帧保留用户修改 + 后 5193 帧模型标注）     10 MB
+├── prelabel_srtee\    真实帧旧 CVAT 标注包（v4 模型，已过期，可删）                       43 MB
+├── seg\  tools\  docs\  index\                                                         <5 MB
+├── _archive\          历史资料（旧预标注、XML 原文件、新病例试验、旧标注解包）            129 MB
+├── 启动标注工具.cmd
+├── 训练与全量推理.cmd
+└── README.md
 ```
 
-### `_archive/` 里是什么
+### 2026-12-18 清理记录（删除约 12.6 GB）
 
-| 子目录 | 内容 | 还需要吗 |
+删除的都是可由脚本/原始数据再生成的副本：
+
+| 删除项 | 大小 | 说明 |
 | --- | --- | --- |
-| `sam_runs/` | 早期 SAM 2.1 / SAM 3 的试验输出（扇形候选、AMG、解剖标注尝试） | 只作证据，可删 |
-| `experiments/` | 各轮跨域测试、演示图 | 可删 |
-| `datasets_old/` | dataset_ft / v2 / v3 / ann4（旧版本数据集） | 可由 `tools/build_from_export.py` 重建 |
-| `annotations_raw/` | 两次 CVAT 导出的解包结果（`_annot_in*`） | 原始 zip 还在 `D:\APP\annotation.zip` |
+| `dataset_v8` / `v9` / `v11` | 2.1 GB | `dataset_v10` 的子集，可用 tools 里的构建脚本重建 |
+| `out_v4_full`、`out_v5_sim`…`out_v9_sim` | 5.1 GB | 旧模型的推理产物；对应 CVAT XML 已保留在 `_archive\prelabel_history` |
+| `data\SR-TEE\TEE\data` | 0.9 GB | 真实+仿真合并副本（当初为 CVAT 建的），原始 zip 与两个子文件夹仍在 |
+| `runs` 旧权重（ann4_v1 / v2 / v3 / v3_s / v4–v9 / unet_v11_512） | 0.4 GB | 被 v10_n、unet_v10、expA/B/C 取代 |
+| `_archive\sam_runs`、`_archive\datasets_old` | 0.95 GB | 早期 SAM 试验与旧数据集 |
+| `weights\sam3.1_multiplex.pt` | 3.3 GB | SAM 3 对 TEE 无可用解剖概念（report §2.5），可重新下载 |
+| 训练日志、`_valtmp` | 0.06 GB | |
 
-确认不需要后，`Remove-Item _archive -Recurse` 可回收约 0.96 GB；
-`weights\sam3.1_multiplex.pt` 不用的话再省 3.3 GB（SAM 3 实测对 TEE 无可用解剖概念，见 report §2.5）。
+保留说明：
+
+- `dataset_v10` 是当前唯一数据集；任何子集都可以从它的 labels + 构建脚本重建。
+- `_archive\` 现在只放小文件：`prelabel_history`（v5–v8 的 CVAT XML）、`annotations_xml`
+  （各轮 simulate*.zip 解包）、`newcase_063915`（2026-12-18 新病例试验）、`experiments`、`annotations_raw`。
+- `data\SR-TEE\TEE\*.zip` 是压缩包原件（约 1.5 GB），确认不再需要可再省 1.5 GB。
 
 ### 常用入口
 
 | 想做什么 | 命令 |
 | --- | --- |
-| 重新训练 | `python seg\train_seg_ft.py --data dataset_v4 --model runs\v3_n\weights\best.pt --imgsz 1024` |
-| 全量推理 | `python seg\run_yolo_full.py --weights runs\v4_n\weights\best.pt --dataset srtee --out out_v4_full` |
-| 生成 CVAT 标注包 | `python tools\make_cvat_export.py --run out_v4_full --out-dir prelabel_srtee\cvat_full --chunk 999999` |
-| 从 CVAT 导出建数据集 | `python tools\build_from_export.py --labels <导出目录>\labels\train --images data\... --include-unlabeled` |
+| 训练 YOLO | `python seg\train_seg_ft.py --data dataset_v10 --model runs\v10_n\weights\best.pt --imgsz 1024 --batch 8` |
+| 训练 U-Net | `python seg\train_unet.py --data dataset_v10 --out runs\unet_new --imgsz 512 --mask-cache dataset_v10\masks512` |
+| 仿真帧推理 | `python seg\run_yolo_full.py --weights runs\v10_n\weights\best.pt --dataset srtee --subset srtee/sim/ --out out_new_sim` |
+| 导出 CVAT 标注 | `python tools\make_cvat_export.py --run out_new_sim --out-dir prelabel_new --chunk 999999` |
+| 两条路线对比 | `python tools\eval_routes.py --yolo runs\v10_n\weights\best.pt --unet runs\unet_v10\best.pt --data dataset_v10 --out runs\route_eval` |
+| 重建平衡数据 | `python tools\build_balanced_dataset.py --v10 dataset_v10 --images data\SR-TEE\TEE\simulated_data_frames --out dataset_v11` |
 | 标注 | 双击 `启动标注工具.cmd` |
