@@ -532,3 +532,33 @@ U-Net 384 上采样回原图；类别混淆矩阵 → P/R/IoU/Dice）
 5. **边界损失**：U-Net 加 boundary loss / Dice+CE 调权。
 6. **TTA/多尺度**：推理时多尺度 + 水平翻转（训练不翻转但推理可 TTA）可小幅提升。
 7. **伪标签自训练**：用当前模型在真实帧上产高置信伪标签再微调，逐步把真实域拉进来。
+
+## 19. 接入外部 MVSeg2023 推理套件（瓣叶级 U-Net）
+
+`E:\MVSeg2023_inference_kit`：2D U-Net（256 输入），3 类 = 背景 / 后瓣叶 / 前瓣叶，
+权重 `weights/best_unet2d_3class.pt`（29.7 MB）。它输出**瓣叶级**掩膜，与我们“二尖瓣整体 + 卵圆窝 + 三尖瓣”的
+类别约定不同，因此不能直接替换主模型，但可以作为一个补充的瓣叶分割器。
+
+新增 `seg/run_mvseg_kit.py`，把套件的推理接入本项目的产物格式：
+
+```bat
+python seg\run_mvseg_kit.py --input data\SR-TEE\TEE\real_cases_data_frames ^
+    --out out_mvseg_real --preset tee_2d
+```
+
+输出：
+
+| 文件 | 内容 |
+| --- | --- |
+| `masks/srtee/<subset>__<stem>.png` | 合并后的二尖瓣掩膜（0/1），与主流程同名约定，`make_cvat_export.py` 可直接用 |
+| `masks_leaflets/srtee/<subset>__<stem>.png` | 原始瓣叶级别掩膜（0/1/2，1=后瓣叶，2=前瓣叶） |
+| `overlays/srtee/<subset>__<stem>.jpg` | 红=后瓣叶、绿=前瓣叶的叠图 |
+| `records/srtee.jsonl` | 与 `run_yolo_full.py` 相同的记录格式；`summarize_full.py` 可直接统计 |
+| `summary.csv` | 每帧后瓣叶/前瓣叶像素数 |
+
+注意事项（实测）：
+
+* `--preset tee_2d` 针对 636×432 全深度 TEE 校准（ROI + 水平翻转 + gamma 0.78）；`--preset full` 用于已放大的 MVSeg 风格切片。
+* 真实帧 3 张实测：前/后瓣叶均 3/3 检出，~115 ms/帧；仿真帧（1200×1000）不适用：`full` 0/3 检出，`tee_2d` 仅后瓣叶 3/3 且位置偏。
+* 套件无“卵圆窝/三尖瓣”类别，不能替代主模型；可作为第三视角做二尖瓣掩膜对比，或用于瓣叶级（前/后瓣叶）分析。
+* `--temporal-window` 在套件里按文件名顺序平滑，和我们的非补零文件名顺序不一致，未接入。
