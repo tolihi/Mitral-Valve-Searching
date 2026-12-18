@@ -3,49 +3,38 @@ chcp 65001 >nul
 setlocal
 set PY=D:\APP\pycharm\project\.venv\Scripts\python.exe
 set ROOT=D:\APP\CLAW\echo-sam
-set REL=D:\APP\CLAW\echo-relation-seg
 
 echo ============================================================
-echo  1/3  生成 YOLO-seg 数据集（CVAT 导出优先，其次网页标注）
+echo  1/3  训练 YOLO11-seg（从 v9 热启动，数据集 dataset_v10）
 echo ============================================================
-if exist "%ROOT%\cvat\" (
-  echo 使用 CVAT 导出目录：%ROOT%\cvat\
-  "%PY%" "%ROOT%\tools\from_cvat.py" --annot "%ROOT%\cvat" ^
-    --images "%ROOT%\data\SR-TEE\TEE\real_cases_data_frames" "%ROOT%\data\SR-TEE\TEE\simulated_data_frames" ^
-    --out "%ROOT%\dataset_ft"
-) else (
-  "%PY%" "%ROOT%\tools\build_dataset.py" --out "%ROOT%\dataset_ft"
-)
+"%PY%" "%ROOT%\seg\train_seg_ft.py" --data "%ROOT%\dataset_v10" --model "%ROOT%\runs\v9_n\weights\best.pt" ^
+  --imgsz 1024 --batch 8 --epochs 12 --patience 5 --device 0 --workers 2 ^
+  --lr0 0.0001 --freeze 10 --mosaic 0.3 --copy-paste 0.1 --erasing 0.2 ^
+  --shear 2 --scale 0.4 --degrees 5 --translate 0.1 --fliplr 0 --flipud 0 ^
+  --project "%ROOT%\runs" --name v10_n --exist-ok
 if errorlevel 1 goto :fail
 
 echo.
 echo ============================================================
-echo  2/3  微调 YOLO11-seg（从 tee_ft1024 热启动）
+echo  2/3  仿真数据全量推理
 echo ============================================================
-pushd "%REL%"
-"%PY%" train_seg.py --data "%ROOT%\dataset_ft" --model "%REL%\runs\segment\tee_ft1024\weights\best.pt" ^
-  --imgsz 1024 --batch 4 --epochs 80 --patience 30 --device 0 --workers 4 ^
-  --mosaic 0 --fliplr 0 --scale 0.5 --degrees 5 --lr0 0.0005 ^
-  --project "%ROOT%\runs" --name ft_v1 --exist-ok
-popd
+"%PY%" "%ROOT%\seg\run_yolo_full.py" --weights "%ROOT%\runs\v10_n\weights\best.pt" ^
+  --dataset srtee --subset "srtee/sim/" --out "%ROOT%\out_v10_sim" ^
+  --imgsz 1024 --conf 0.25 --relgeom "%ROOT%\runs\v2_relgeom.json"
 if errorlevel 1 goto :fail
 
 echo.
 echo ============================================================
-echo  3/3  全量推理（SR-TEE 全部帧 + EchoNet 每段 8 帧）
+echo  3/3  导出 CVAT for images 1.1 标注
 echo ============================================================
-"%PY%" "%ROOT%\seg\run_yolo_full.py" --weights "%ROOT%\runs\ft_v1\weights\best.pt" ^
-  --dataset srtee --out "%ROOT%\out_ft" --imgsz 1024 --conf 0.25
-"%PY%" "%ROOT%\seg\run_yolo_full.py" --weights "%ROOT%\runs\ft_v1\weights\best.pt" ^
-  --dataset echonet --per-video 8 --out "%ROOT%\out_ft" --imgsz 768 --conf 0.25
-
+"%PY%" "%ROOT%\tools\make_cvat_export.py" --run "%ROOT%\out_v10_sim" ^
+  --out-dir "%ROOT%\prelabel_sim_v10" --chunk 999999 --single
 echo.
-echo 结果：%ROOT%\out_ft\masks 、%ROOT%\out_ft\overlays
-echo 拼图： "%PY%" "%ROOT%\tools\review.py" sheets --out "%ROOT%\out_ft" --sheet-dir "%ROOT%\out_ft\sheets"
+echo 完成。CVAT 文件在 %ROOT%\prelabel_sim_v10
 pause
 exit /b 0
 
 :fail
-echo 上一步失败，已停止。
+echo 出错了，请检查上面的报错。
 pause
 exit /b 1

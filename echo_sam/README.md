@@ -1,3 +1,30 @@
+## 当前主流程入口（2026-12）
+
+本仓库最早是 SAM 2.1 探索（见下文），当前实际在用的是 YOLO11-seg / U-Net 路线，入口如下：
+
+| 要做什么 | 主文件 |
+| --- | --- |
+| 用训练好的模型给数据**出标注**（推理） | seg\run_yolo_full.py |
+| **训练** YOLO11-seg | seg\train_seg_ft.py |
+| 训练 U-Net（对比路线） | seg\train_unet.py |
+| 导出 CVAT for images 1.1 | 	ools\make_cvat_export.py |
+| CVAT 导出 -> 训练集 | 	ools\from_cvat.py |
+| 保留前 N 帧人工标注、只替换后面的（合并） | 	ools\merge_sim_annotations.py |
+| 两条路线像素级评估 | 	ools\eval_routes.py |
+| 接入外部 MVSeg2023 瓣叶套件 | seg\run_mvseg_kit.py |
+
+最小推理命令：
+
+`at
+python seg\run_yolo_full.py --weights runs\v10_n\weights\best.pt ^
+  --dataset srtee --subset srtee/sim/ --out out_sim --imgsz 1024 --conf 0.25 ^
+  --relgeom runs\v2_relgeom.json
+`
+
+一键脚本：训练与全量推理.cmd（训练 + 全量推理 + 导出 CVAT）。
+
+---
+
 # echo-sam — 用 SAM 2.1 分割 EchoNet-TEEView 与 SR-TEE
 
 目标：把 `D:\APP` 里两套经食管超声数据切成**可肉眼复核的掩膜**，由人判断哪个候选是二尖瓣 / 卵圆孔。
