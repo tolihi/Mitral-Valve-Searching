@@ -1,0 +1,13 @@
+# echo-sam dependencies (Python 3.10+; tested on 3.14)
+# GPU: install a CUDA-enabled torch build for the target machine (this box: torch 2.14.1+cu126)
+torch
+torchvision
+numpy
+opencv-python
+ultralytics
+pyyaml
+tqdm
+pandas
+openpyxl
+segmentation-models-pytorch
+timm
