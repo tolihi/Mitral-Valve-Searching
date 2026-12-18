@@ -75,6 +75,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--weights", required=True)
     ap.add_argument("--dataset", default="srtee", choices=["echonet", "srtee", "both"])
+    ap.add_argument("--input-dir", default="", help="run on an arbitrary folder of images instead of the indexed datasets")
     ap.add_argument("--subset", default="")
     ap.add_argument("--per-video", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0)
@@ -99,9 +100,17 @@ def main() -> int:
     names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
     print("classes:", names, flush=True)
 
-    frames = R.build_frames(args.dataset, args.per_video, 0)
-    if args.subset:
-        frames = [f for f in frames if args.subset in f["key"]]
+    if args.input_dir:
+        indir = Path(args.input_dir)
+        exts = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
+        imgs = sorted(p for p in indir.rglob("*") if p.is_file() and p.suffix.lower() in exts)
+        frames = [{"dataset": "srtee", "key": f"srtee/folder/{p.stem}", "video": str(p),
+                   "frame": 0, "view": "folder"} for p in imgs]
+        print(f"input-dir: {indir} -> {len(frames)} images", flush=True)
+    else:
+        frames = R.build_frames(args.dataset, args.per_video, 0)
+        if args.subset:
+            frames = [f for f in frames if args.subset in f["key"]]
     if args.limit:
         frames = frames[: args.limit]
     print(f"frames: {len(frames)}", flush=True)
