@@ -629,3 +629,78 @@ python seg\run_mvseg_kit.py --input data\SR-TEE\TEE\real_cases_data_frames ^
 **综合**：四个方向都没能把当前最优（仿真 YOLO v10 0.843、真实 U-Net 0.462）再推上去；
 共同瓶颈是数据：真实样本少 + 卵圆窝类别不平衡。下一步应优先：
 补真实帧标注、卵圆窝过采样/类别加权、更长的训练轮数，再谈架构与分辨率。
+
+## 20. 第五、第六组实验：nnU-Net 与 ViT（SegFormer）
+
+共同设置：与前面一致——训练数据 `dataset_v10`（train 19,174 / val 3,605，真实+仿真），
+干净测试子集（仿真 572 帧、真实 670 帧），同一套像素级指标。
+
+### 20.1 实验 5：nnU-Net v2（2D）
+
+* 格式转换：`tools/build_nnunet_dataset.py` → `_nnunet_raw/Dataset501_Echo`
+  （imagesTr 19,174 张灰度 PNG，labelsTr 19,174 张 uint8 PNG，channel_names={"0":"no_channel"}，
+  labels 背景 0 / 二尖瓣 1 / 卵圆窝 2 / 三尖瓣 3）。
+* `nnUNetv2_plan_and_preprocess -d 501`：自动规划出 `2d` 配置，默认 patch 896×1152 / batch 3；
+  8 GB 显存放不下，改为 **patch 512×512 / batch 8**（`nnUNetPlans.json` 手改），preprocess 19,174 例。
+* 训练：`nnUNetv2_train 501 2d 0 -tr nnUNetTrainer_20epochs`（nnUNet 自带 20 轮 trainer，PolyLR 按 20 轮调度），
+  AMP，87 s/epoch，20 轮约 29 分钟；最佳 EMA pseudo Dice 0.4901。
+  （AMG 配置默认的 1000 轮未使用；默认规划的 3,835 例内部验证也跳过了。）
+* 预测：`nnUNetv2_predict ... -f 0 -chk checkpoint_best.safetensors --disable_tta`。
+
+干净子集像素指标：
+
+| 子集 | 二尖瓣 IoU | 卵圆窝 IoU | 三尖瓣 IoU | mIoU |
+| --- | --- | --- | --- | --- |
+| 仿真 572 帧 | 0.615 | 0.550 | 0.660 | **0.608** |
+| 真实 670 帧 | 0.389 | 0.314 | 0.357 | **0.353** |
+
+### 20.2 实验 6：ViT（SegFormer, mit_b0）
+
+* `seg/train_unet.py` 增加 `--arch segformer --encoder mit_b0`，用 smp.Segformer（3.7M 参数），
+  ImageNet 预训练（经 hf-mirror 下载）。
+* 数据 `dataset_v10`，512×512（mask 用 `dataset_v10/masks512` 缓存），batch 8，AMP，
+  lr 3e-4，8 轮，验证集为仿真 1,936 帧；最佳第 7 轮 mIoU 0.6880，68 分钟。
+* 干净子集像素指标：
+
+| 子集 | 二尖瓣 IoU | 卵圆窝 IoU | 三尖瓣 IoU | mIoU |
+| --- | --- | --- | --- | --- |
+| 仿真 572 帧 | 0.696 | **0.796** | 0.707 | **0.733** |
+| 真实 670 帧 | **0.483** | **0.437** | **0.455** | **0.458** |
+
+### 20.3 汇总（干净测试子集 mIoU）
+
+仿真 572 帧：
+
+| 方法 | mIoU |
+| --- | --- |
+| YOLO11n v10（当前最优） | **0.843** |
+| 融合 avg/geo（v10 YOLO + U-Net384） | 0.815 |
+| YOLO11n 平衡·从头 | 0.782 |
+| YOLO11s 平衡·从头 | 0.764 |
+| U-Net 512（v10 数据） | 0.733 |
+| **ViT SegFormer mit_b0 512** | 0.733 |
+| U-Net 384（v10 数据） | 0.724 |
+| **nnU-Net 2D（20 轮）** | 0.608 |
+
+真实 670 帧：
+
+| 方法 | mIoU |
+| --- | --- |
+| 按域路由（真实走 U-Net） | 0.465 |
+| U-Net 384（v10 数据） | 0.462 |
+| **ViT SegFormer mit_b0 512** | 0.458 |
+| U-Net 512（v10 数据） | 0.447 |
+| **nnU-Net 2D（20 轮）** | 0.353 |
+| YOLO11n v10 | 0.333 |
+| YOLO11s 平衡·从头 | 0.328 |
+| YOLO11n 平衡·从头 | 0.322 |
+
+### 20.4 结论
+
+* **ViT（SegFormer）** 与 U-Net 512 基本持平（仿真 0.733，真实 0.458），
+  卵圆窝略差（0.796 vs 0.797），二尖瓣/三尖瓣也略低；训练 8 轮、仅 3.7M 参数，速度与 U-Net 相当。
+  没有超过当前最优 YOLO（仿真）或 U-Net（真实）。
+* **nnU-Net**（20 轮、patch 512×512、batch 8）在干净子集上仿真 0.608 / 真实 0.353，
+  低于 U-Net 与 ViT；它自带的 pseudo Dice 也只有 0.49。原因是 nnU-Net 默认需要更长训练
+  （1000 轮）与更大的 patch（896×1152，8 GB 显存放不下），此处是受限配置下的结果，**不是 nnU-Net 的上限**。
+* 总结：架构换成 ViT/nnU-Net 都不会自动超过现有结果——瓶颈仍是数据（真实帧少、卵圆窝少）。

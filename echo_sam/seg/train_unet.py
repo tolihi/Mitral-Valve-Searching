@@ -119,6 +119,7 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--encoder", default="resnet34")
+    ap.add_argument("--arch", default="unet", choices=["unet", "segformer"])
     ap.add_argument("--encoder-weights", default="imagenet")
     ap.add_argument("--val-sim-only", action="store_true", help="validate only on the sim subset (names from sim_val_sequences.json)")
     ap.add_argument("--max-train", type=int, default=0)
@@ -154,11 +155,16 @@ def main() -> int:
                               pin_memory=True, drop_last=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch, shuffle=False, num_workers=args.workers, pin_memory=True)
 
+    def build(weights):
+        if args.arch == "segformer":
+            return smp.Segformer(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=4)
+        return smp.Unet(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=4)
+
     try:
-        model = smp.Unet(encoder_name=args.encoder, encoder_weights=args.encoder_weights, in_channels=3, classes=4)
+        model = build(args.encoder_weights)
     except Exception as e:  # weights download failed -> no pretrained
         print("pretrained weights unavailable:", e)
-        model = smp.Unet(encoder_name=args.encoder, encoder_weights=None, in_channels=3, classes=4)
+        model = build(None)
     model = model.to(device)
     nparam = sum(p.numel() for p in model.parameters()) / 1e6
     print(f"model params {nparam:.1f}M")

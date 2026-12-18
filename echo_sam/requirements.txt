@@ -11,3 +11,4 @@ pandas
 openpyxl
 segmentation-models-pytorch
 timm
+nnunetv2>=2.9
