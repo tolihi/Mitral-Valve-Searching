@@ -120,6 +120,7 @@ def main() -> int:
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--encoder", default="resnet34")
     ap.add_argument("--arch", default="unet", choices=["unet", "segformer"])
+    ap.add_argument("--classes", type=int, default=4)
     ap.add_argument("--encoder-weights", default="imagenet")
     ap.add_argument("--val-sim-only", action="store_true", help="validate only on the sim subset (names from sim_val_sequences.json)")
     ap.add_argument("--max-train", type=int, default=0)
@@ -157,8 +158,8 @@ def main() -> int:
 
     def build(weights):
         if args.arch == "segformer":
-            return smp.Segformer(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=4)
-        return smp.Unet(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=4)
+            return smp.Segformer(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=args.classes)
+        return smp.Unet(encoder_name=args.encoder, encoder_weights=weights, in_channels=3, classes=args.classes)
 
     try:
         model = build(args.encoder_weights)
@@ -166,6 +167,9 @@ def main() -> int:
         print("pretrained weights unavailable:", e)
         model = build(None)
     model = model.to(device)
+    global NAMES
+    if args.classes == 2:
+        NAMES = ["background", "mitral valve"]
     nparam = sum(p.numel() for p in model.parameters()) / 1e6
     print(f"model params {nparam:.1f}M")
 
@@ -186,7 +190,7 @@ def main() -> int:
             opt.zero_grad(set_to_none=True)
             with torch.amp.autocast('cuda', enabled=(device.type == 'cuda')):
                 logits = model(imgs)
-                loss = ce(logits, masks) + dice_loss(logits, masks)
+                loss = ce(logits, masks) + dice_loss(logits, masks, n_classes=args.classes)
             scaler.scale(loss).backward()
             scaler.step(opt)
             scaler.update()
@@ -194,13 +198,16 @@ def main() -> int:
             nb += 1
         sched.step()
         model.eval()
-        conf = evaluate(model, val_loader, device)
+        conf = evaluate(model, val_loader, device, n_classes=args.classes)
         m = metrics(conf)
         rec = {"epoch": ep, "loss": round(running / max(nb, 1), 4), **m}
         log.append(rec)
-        print(f"[{ep}/{args.epochs}] loss {rec['loss']:.4f} mIoU {m['mIoU']:.4f} "
-              f"MV iou {m['mitral valve']['iou']:.3f} FO {m['fossa ovalis']['iou']:.3f} TV {m['tricuspid valve']['iou']:.3f}",
-              flush=True)
+        if args.classes == 2:
+            print(f"[{ep}/{args.epochs}] loss {rec['loss']:.4f} MV iou {m['mitral valve']['iou']:.4f}", flush=True)
+        else:
+            print(f"[{ep}/{args.epochs}] loss {rec['loss']:.4f} mIoU {m['mIoU']:.4f} "
+                  f"MV iou {m['mitral valve']['iou']:.3f} FO {m['fossa ovalis']['iou']:.3f} TV {m['tricuspid valve']['iou']:.3f}",
+                  flush=True)
         if m["mIoU"] > best:
             best = m["mIoU"]
             torch.save({"state_dict": model.state_dict(), "args": vars(args)}, out / "best.pt")
