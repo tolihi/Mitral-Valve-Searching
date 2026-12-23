@@ -87,7 +87,11 @@ def main() -> int:
 
     # UNet model
     ckpt = torch.load(args.unet, map_location="cpu")
-    unet = smp.Unet(encoder_name=ckpt["args"]["encoder"], encoder_weights=None, in_channels=3, classes=4)
+    a = ckpt.get("args", {})
+    if a.get("arch") == "segformer":
+        unet = smp.Segformer(encoder_name=a.get("encoder", "mit_b0"), encoder_weights=None, in_channels=3, classes=4)
+    else:
+        unet = smp.Unet(encoder_name=a.get("encoder", "resnet34"), encoder_weights=None, in_channels=3, classes=4)
     unet.load_state_dict(ckpt["state_dict"])
     unet.to(device).eval()
 
