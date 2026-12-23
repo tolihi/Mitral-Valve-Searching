@@ -162,54 +162,46 @@ set PY=D:\APP\pycharm\project\.venv\Scripts\python.exe
 
 每帧 3~5 秒，30 帧约 2~3 分钟。
 
-## 目录结构（2026-12-18 精简后，共约 4.3 GB）
+## 目录结构（2026-12-23 整理后）
 
 ```
 echo-sam\
-├── data\              原始数据：SR-TEE（zip 原件 + 解压的 real/sim 帧）、EchoNet-TEEView   2.5 GB
-├── dataset_v10\       唯一保留的数据集：train 19,174（真实 4,917 + 仿真 14,257）
-│                      val 3,605（真实 1,669 + 仿真 1,936），3 类，附 masks512 缓存      1.1 GB
-├── runs\              当前权重与评测：v10_n（最优 YOLO）、unet_v10（最优 U-Net）、
-│                      expA/expB/expC_unet512_v10、route_eval 对比结果                  358 MB
-├── weights\           基础权重：yolo11n-seg、yolo11s-seg、sam2.1_b                      180 MB
-├── prelabel_sim_v9\   最新 CVAT 标注（前 11000 帧保留用户修改 + 后 5193 帧模型标注）     10 MB
-├── prelabel_srtee\    真实帧旧 CVAT 标注包（v4 模型，已过期，可删）                       43 MB
-├── seg\  tools\  docs\  index\                                                         <5 MB
-├── _archive\          历史资料（旧预标注、XML 原文件、新病例试验、旧标注解包）            129 MB
+├── ew1218\                  当前数据（12-21）：tee_dedup（2,102 帧 + 2k.zip）、1218（421 帧 + ew.zip，12-23）
+├── dataset_ew\              tee_dedup + 2k.zip → 3 类（train 1,648 / val 454）
+├── dataset_ew_mv\           仅二尖瓣（同上划分）
+├── dataset_ew_mv_clean\     仅标注帧（train 1,309 / val 321）
+├── runs\                    12-21 / 12-22 的训练结果
+│   ├── ew_yolo11n、ew_yolo11n_long、ew_yolo11s
+│   ├── ew_unet384、ew_unet512、ew_vit_segformer
+│   ├── ew_mv_unet384、ew_mv_yolo11n          （单类二尖瓣模型，12-22）
+│   ├── unet_nnunet_ew                        （nnU-Net 2D）
+│   └── route_eval\                           评测 JSON：eval_ew*、fusion_ew、nnunet_ew、mv_*、ew_val*.txt
+├── weights\                 yolo11n-seg.pt、yolo11s-seg.pt
+├── seg\ tools\ docs\        代码与报告（docs\report.md §21–§22 为 12-21 结果）
 ├── 启动标注工具.cmd
-├── 训练与全量推理.cmd
-└── README.md
+└── _archive\                归档（约 5 GB）
+    ├── v10_era\             12-18 之前的数据集/权重/评测，以及原始数据 data\（SR-TEE + EchoNet）
+    ├── prelabel_history\    旧 CVAT 预标注（sim@3k/7k/11k）
+    ├── annotations_xml\     旧标注 xml 解包
+    ├── annotations_raw\  experiments\  newcase_063915\  segment_runs_old\
 ```
 
-### 2026-12-18 清理记录（删除约 12.6 GB）
+### 2026-12-23 清理记录
 
-删除的都是可由脚本/原始数据再生成的副本：
+* 删除（12-23 那一轮 ew1218 训练，共 1.44 GB）：`dataset_ew1218`、`runs\ew1218_*`（yolo11n / yolo11n_long / yolo11s / unet384 / unet512 / vit_segformer）、
+  `runs\unet_nnunet_1218`、`_nnunet_raw_1218`、`_nnunet_preprocessed_1218`、`_nnunet_eval_in_1218`、对应日志与评测 JSON。
+* 归档到 `_archive\v10_era\`：`dataset_v10`、`data\`（SR-TEE + EchoNet 原始数据）、旧 runs（v10_n / unet_v10 / unet_nnunet /
+  expA–C / vit_segformer_512）、`prelabel_sim_v9`、`prelabel_srtee`、旧 zips、`index`、`sam2.1_b.pt`、旧评测 JSON、`训练与全量推理.cmd`（旧路径）。
+* 保留：`ew1218\`、`dataset_ew`、`dataset_ew_mv`、`dataset_ew_mv_clean`、`runs\ew_*`、`runs\unet_nnunet_ew`、`runs\route_eval`（ew 相关）。
+* 总大小约 6.4 GB，其中 `_archive\v10_era\data` 占 2.5 GB——确定不用可以删。
 
-| 删除项 | 大小 | 说明 |
-| --- | --- | --- |
-| `dataset_v8` / `v9` / `v11` | 2.1 GB | `dataset_v10` 的子集，可用 tools 里的构建脚本重建 |
-| `out_v4_full`、`out_v5_sim`…`out_v9_sim` | 5.1 GB | 旧模型的推理产物；对应 CVAT XML 已保留在 `_archive\prelabel_history` |
-| `data\SR-TEE\TEE\data` | 0.9 GB | 真实+仿真合并副本（当初为 CVAT 建的），原始 zip 与两个子文件夹仍在 |
-| `runs` 旧权重（ann4_v1 / v2 / v3 / v3_s / v4–v9 / unet_v11_512） | 0.4 GB | 被 v10_n、unet_v10、expA/B/C 取代 |
-| `_archive\sam_runs`、`_archive\datasets_old` | 0.95 GB | 早期 SAM 试验与旧数据集 |
-| `weights\sam3.1_multiplex.pt` | 3.3 GB | SAM 3 对 TEE 无可用解剖概念（report §2.5），可重新下载 |
-| 训练日志、`_valtmp` | 0.06 GB | |
-
-保留说明：
-
-- `dataset_v10` 是当前唯一数据集；任何子集都可以从它的 labels + 构建脚本重建。
-- `_archive\` 现在只放小文件：`prelabel_history`（v5–v8 的 CVAT XML）、`annotations_xml`
-  （各轮 simulate*.zip 解包）、`newcase_063915`（2026-12-18 新病例试验）、`experiments`、`annotations_raw`。
-- `data\SR-TEE\TEE\*.zip` 是压缩包原件（约 1.5 GB），确认不再需要可再省 1.5 GB。
-
-### 常用入口
+### 当前主流程入口（12-21 版）
 
 | 想做什么 | 命令 |
 | --- | --- |
-| 训练 YOLO | `python seg\train_seg_ft.py --data dataset_v10 --model runs\v10_n\weights\best.pt --imgsz 1024 --batch 8` |
-| 训练 U-Net | `python seg\train_unet.py --data dataset_v10 --out runs\unet_new --imgsz 512 --mask-cache dataset_v10\masks512` |
-| 仿真帧推理 | `python seg\run_yolo_full.py --weights runs\v10_n\weights\best.pt --dataset srtee --subset srtee/sim/ --out out_new_sim` |
-| 导出 CVAT 标注 | `python tools\make_cvat_export.py --run out_new_sim --out-dir prelabel_new --chunk 999999` |
-| 两条路线对比 | `python tools\eval_routes.py --yolo runs\v10_n\weights\best.pt --unet runs\unet_v10\best.pt --data dataset_v10 --out runs\route_eval` |
-| 重建平衡数据 | `python tools\build_balanced_dataset.py --v10 dataset_v10 --images data\SR-TEE\TEE\simulated_data_frames --out dataset_v11` |
+| 重训 ew YOLO11n | `python seg\train_seg_ft.py --data dataset_ew_mv --model weights\yolo11n-seg.pt --imgsz 1024 --batch 8 --epochs 100 --lr0 0.005 --fliplr 0 --flipud 0` |
+| 重训 ew U-Net | `python seg\train_unet.py --data dataset_ew_mv --out runs\unet_new --imgsz 384 --epochs 65 --classes 2 --mask-cache dataset_ew_mv\masks384` |
+| 重评 YOLO / U-Net | `python tools\eval_mv.py --kind yolo --weights runs\ew_mv_yolo11n\weights\best.pt --data dataset_ew --frames-file runs\route_eval\ew_val.txt --imgsz 1024 --tag x` |
+| 融合 | `python tools\eval_fusion.py --yolo ... --unet ... --data dataset_ew --frames-file runs\route_eval\ew_val.txt --tag x` |
+| 评测 JSON | `runs\route_eval\`（`eval_ew*.json`、`fusion_ew.json`、`nnunet_ew.json`、`mv_*.json`） |
 | 标注 | 双击 `启动标注工具.cmd` |
